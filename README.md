@@ -56,7 +56,7 @@ FlightCYD connects to your WiFi, fetches live ADS-B state vectors from OpenSky N
 1. Flash the firmware with PlatformIO
 2. On first boot, the device opens a WiFi access point: **`FlightCYD_Setup`**
 3. Connect to it and navigate to `192.168.4.1`
-4. Enter your **WiFi credentials**, **latitude**, **longitude**, and **scan radius** (50 / 100 / 150 / 200 / 300 km)
+4. Enter your **WiFi credentials**, **latitude**, **longitude**, and **scan radius** (10 / 20 / 50 / 100 / 150 / 200 / 300 km)
 5. Save — device restarts and begins tracking
 
 > **Tip:** Hold the BOOT button on power-up at any time to re-open the setup portal and change your settings.
