@@ -8,6 +8,15 @@ int        fc_flight_count  = 0;
 int        fc_total_in_bbox = 0;
 int        fc_hidden_ground = 0;
 
+// Parse target — written only by the fetch task, published to fc_flights by
+// openSkyCommit() on the UI core so the display never sees a half-built list.
+// Heap-allocated once: static DRAM has no room for a second 30-entry table.
+static FlightData *s_flights = nullptr;
+static int        s_flight_count  = 0;
+static int        s_total_in_bbox = 0;
+static int        s_hidden_ground = 0;
+static bool       s_auth_failed   = false;
+
 static char              fc_access_token[2048] = "";
 static unsigned long     fc_token_expiry_ms    = 0;
 static WiFiClientSecure *s_token_client  = nullptr;
@@ -38,21 +47,21 @@ const char *fc_compass(float b) {
 }
 
 static void fc_insert_sorted(const FlightData &f) {
-  if (fc_flight_count < MAX_FLIGHTS) {
-    int ins = fc_flight_count;
-    for (int i = 0; i < fc_flight_count; i++) {
-      if (f.dist_km < fc_flights[i].dist_km) { ins = i; break; }
+  if (s_flight_count < MAX_FLIGHTS) {
+    int ins = s_flight_count;
+    for (int i = 0; i < s_flight_count; i++) {
+      if (f.dist_km < s_flights[i].dist_km) { ins = i; break; }
     }
-    for (int i = fc_flight_count; i > ins; i--) fc_flights[i] = fc_flights[i - 1];
-    fc_flights[ins] = f;
-    fc_flight_count++;
-  } else if (f.dist_km < fc_flights[MAX_FLIGHTS - 1].dist_km) {
+    for (int i = s_flight_count; i > ins; i--) s_flights[i] = s_flights[i - 1];
+    s_flights[ins] = f;
+    s_flight_count++;
+  } else if (f.dist_km < s_flights[MAX_FLIGHTS - 1].dist_km) {
     int ins = MAX_FLIGHTS - 1;
     for (int i = 0; i < MAX_FLIGHTS; i++) {
-      if (f.dist_km < fc_flights[i].dist_km) { ins = i; break; }
+      if (f.dist_km < s_flights[i].dist_km) { ins = i; break; }
     }
-    for (int i = MAX_FLIGHTS - 1; i > ins; i--) fc_flights[i] = fc_flights[i - 1];
-    fc_flights[ins] = f;
+    for (int i = MAX_FLIGHTS - 1; i > ins; i--) s_flights[i] = s_flights[i - 1];
+    s_flights[ins] = f;
   }
 }
 
@@ -321,12 +330,12 @@ static bool parseOneState(StreamReader &r, float userLat, float userLon, float r
   }
 
   // Count total aircraft the API returned (all with any position data).
-  if (hasPos) fc_total_in_bbox++;
+  if (hasPos) s_total_in_bbox++;
 
   if (!hasPos) return true;
 
   // Skip ground aircraft during insert so airborne ones get the limited slots.
-  if (hideGround && f.on_ground) { fc_hidden_ground++; return true; }
+  if (hideGround && f.on_ground) { s_hidden_ground++; return true; }
 
   float dist = fc_haversine(userLat, userLon, f.lat, f.lon);
   if (dist <= radiusKm) {
@@ -404,16 +413,22 @@ bool openSkyFetch(float userLat, float userLon, float radiusKm,
   unsigned long t0 = millis();
   Serial.printf("[OpenSky] GET %s\n", url);
 
-  bool hasAuth = clientId && clientId[0] != '\0';
+  bool hasCreds = clientId && clientId[0] != '\0';
+  bool hasAuth  = hasCreds;
   if (hasAuth && (fc_access_token[0] == '\0' || millis() >= fc_token_expiry_ms))
     hasAuth = fc_fetch_token(clientId, clientSecret);
+  // Falls back to an anonymous request; caller must drop to the anonymous
+  // interval while this is set or it will exhaust the anonymous quota.
+  s_auth_failed = hasCreds && !hasAuth;
+  if (s_auth_failed) Serial.println("[OpenSky] Auth failed — using anonymous access");
 
   if (!s_states_client) { s_states_client = new WiFiClientSecure; s_states_client->setInsecure(); }
+  if (!s_flights) s_flights = new FlightData[MAX_FLIGHTS];
   Serial.printf("[Heap] pre-fetch free=%u min=%u\n", ESP.getFreeHeap(), ESP.getMinFreeHeap());
 
-  fc_flight_count  = 0;
-  fc_total_in_bbox = 0;
-  fc_hidden_ground = 0;
+  s_flight_count  = 0;
+  s_total_in_bbox = 0;
+  s_hidden_ground = 0;
 
   bool ok = false;
   {
@@ -425,7 +440,9 @@ bool openSkyFetch(float userLat, float userLon, float radiusKm,
     if (hasAuth) https.addHeader("Authorization", String("Bearer ") + fc_access_token);
     int code = https.GET();
     Serial.printf("[OpenSky] HTTP %d in %lums\n", code, millis() - t0);
-    if (code == HTTP_CODE_OK) {
+    if (code == HTTP_CODE_UNAUTHORIZED && hasAuth) {
+      fc_access_token[0] = '\0';   // token revoked or expired early — refetch next time
+    } else if (code == HTTP_CODE_OK) {
       ok = parseOpenSkyStream(https.getStream(), userLat, userLon, radiusKm, hideGround);
       if (!ok) Serial.println("[OpenSky] stream parse error");
     }
@@ -435,9 +452,18 @@ bool openSkyFetch(float userLat, float userLon, float radiusKm,
 
   if (!ok) return false;
 
-  if (fc_total_in_bbox == 0) Serial.println("[OpenSky] No aircraft in bounding box");
+  if (s_total_in_bbox == 0) Serial.println("[OpenSky] No aircraft in bounding box");
   Serial.printf("[OpenSky] bbox=%d  circle=%d  gnd_skip=%d  total=%lums\n",
-                fc_total_in_bbox, fc_flight_count, fc_hidden_ground, millis() - t0);
+                s_total_in_bbox, s_flight_count, s_hidden_ground, millis() - t0);
   Serial.printf("[Heap] post-fetch free=%u min=%u\n", ESP.getFreeHeap(), ESP.getMinFreeHeap());
   return true;
 }
+
+void openSkyCommit() {
+  memcpy(fc_flights, s_flights, sizeof(FlightData) * s_flight_count);
+  fc_flight_count  = s_flight_count;
+  fc_total_in_bbox = s_total_in_bbox;
+  fc_hidden_ground = s_hidden_ground;
+}
+
+bool openSkyAuthFailed() { return s_auth_failed; }

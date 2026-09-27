@@ -6,6 +6,9 @@
 
 #define MAX_SEEN      4400
 #define MAX_HOUR_SEEN 500
+// Persist at most this often — rewriting the seen table on every 30s fetch
+// wears out the small LittleFS partition.
+#define STATS_SAVE_INTERVAL_MS (10UL * 60UL * 1000UL)
 
 // Public state
 int        stats_unique_count     = 0;
@@ -41,6 +44,7 @@ static int        stats_seen_count                 = 0;
 static char       stats_hour_seen_icao[MAX_HOUR_SEEN][7] = {};
 static int        stats_hour_seen_cnt              = 0;
 static time_t     stats_save_ts                    = 0;
+static unsigned long stats_last_save_ms            = 0;
 static TaskHandle_t hTypeTask                      = NULL;
 
 void setStatsLocation(int idx) {
@@ -110,7 +114,8 @@ void expireOldRecords() {
   if (stats_seen_count < MAX_SEEN) stats_seen_capped = false;
 }
 
-void resetStats() {
+// Clear in-memory stats only — persisted data is untouched.
+void clearStats() {
   stats_unique_count      = 0;
   stats_fetch_count       = 0;
   stats_fetch_fail_count  = 0;
@@ -127,6 +132,10 @@ void resetStats() {
   stats_hour_seen_cnt = 0;
   stats_seen_count    = 0;
   stats_seen_capped   = false;
+}
+
+void resetStats() {
+  clearStats();
   // Deferred seen-file clear: set flag so loadStats() wipes it after LittleFS is ready
   Preferences prefs;
   prefs.begin(stats_ns, false);
@@ -135,6 +144,7 @@ void resetStats() {
 }
 
 void saveStats() {
+  stats_last_save_ms = millis();
   Preferences prefs;
   prefs.begin(stats_ns, false);
   prefs.putInt("ver",       4);
@@ -184,7 +194,9 @@ void loadStats() {
     Preferences prefs;
     prefs.begin(stats_ns, false);
     if (prefs.getBool("loc_reset", false)) {
-      prefs.remove("loc_reset");
+      // Wipe the whole namespace so stale records can't reload if the device
+      // reboots before the next periodic save.
+      prefs.clear();
       prefs.end();
       LittleFS.remove(stats_seen_file);
       LittleFS.remove(stats_hrseen_file);
@@ -357,7 +369,8 @@ void updateStats(bool fetchOk) {
     }
     #undef UPDATE_RECORD
   }
-  saveStats();
+  if (stats_last_save_ms == 0 || millis() - stats_last_save_ms >= STATS_SAVE_INTERVAL_MS)
+    saveStats();
 }
 
 static void typesFetchTaskFn(void *) {

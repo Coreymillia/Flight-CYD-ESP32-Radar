@@ -172,6 +172,11 @@ static TrailEntry g_trails[MAX_FLIGHTS];
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+// Authenticated (30s cadence, trails) only when credentials are set and working.
+static bool authActive() {
+  return fc_client_id[0] != '\0' && !openSkyAuthFailed();
+}
+
 static void showStatus(const char *msg) {
   gfx->fillRect(0, 0, gfx->width(), HEADER_H, COL_HEADER_BG);
   gfx->setTextColor(RGB565_WHITE);
@@ -250,7 +255,10 @@ static void drawHeader() {
 
   // Last update — elapsed minutes since last successful fetch
   gfx->setTextColor(COL_DIM);
-  if (fc_last_fetch == 0) {
+  if (fc_client_id[0] != '\0' && openSkyAuthFailed()) {
+    gfx->setTextColor(RGB565_RED);
+    snprintf(buf, sizeof(buf), "auth fail");
+  } else if (fc_last_fetch == 0) {
     snprintf(buf, sizeof(buf), "upd --");
   } else {
     int mins = (int)((millis() - fc_last_fetch) / 60000UL);
@@ -376,7 +384,7 @@ static void drawRadar() {
   gfx->drawFastVLine(cx, cy - 5, 11, COL_USER);
 
   // Trail dots — authenticated mode only (30s fetches make trails meaningful)
-  if (fc_client_id[0] != '\0') {
+  if (authActive()) {
     for (int i = 0; i < fc_flight_count; i++) {
       const FlightData &f = fc_flights[i];
       // Determine category for filter check
@@ -1122,10 +1130,11 @@ static void confSave() {
   prefs.end();
 
   if (locationChanged) {
+    saveStats();              // flush outgoing location before switching
     fc_active_loc = conf_pending_loc;
     fcApplyLocation(fc_active_loc);
     setStatsLocation(fc_active_loc);
-    resetStats();
+    clearStats();             // not resetStats() — that would wipe the incoming location
     loadStats();
     Serial.printf("[Conf] Switched to location %d: %s\n",
                   fc_active_loc, fc_locations[fc_active_loc].name);
@@ -1172,6 +1181,7 @@ static void fetchTaskFn(void *) {
   fc_fetch_ok = openSkyFetch(uLat, uLon, (float)fc_radius_km,
                               fc_client_id, fc_client_secret,
                               !(fc_filter_mask & FILTER_GND));
+  __sync_synchronize();   // parse buffer writes visible before core 1 sees fc_fetch_done
   fc_fetch_done = true;
   fc_fetching   = false;
   vTaskDelete(NULL);
@@ -1360,6 +1370,13 @@ static void handleTouch(int tx, int ty) {
   }
 }
 
+static void runSetupPortal() {
+  fcInitPortal();
+  while (!portalDone) { fcRunPortal(); delay(5); }
+  fcClosePortal();
+  gfx->invertDisplay(fc_invert_display);  // apply if changed during portal
+}
+
 // ---------------------------------------------------------------------------
 // setup()
 // ---------------------------------------------------------------------------
@@ -1401,30 +1418,40 @@ void setup() {
     }
   }
 
-  if (showPortal) {
-    fcInitPortal();
-    while (!portalDone) { fcRunPortal(); delay(5); }
-    fcClosePortal();
-    gfx->invertDisplay(fc_invert_display);  // apply if changed during portal
-  }
+  if (showPortal) runSetupPortal();
 
-  // Connect WiFi
+  // Connect WiFi. Never give up: after a power cut the router is often still
+  // booting when we come up. Pressing BOOT while retrying opens the portal.
   gfx->fillScreen(RGB565_BLACK);
   WiFi.mode(WIFI_STA);
   WiFi.begin(fc_wifi_ssid, fc_wifi_pass);
   int dots = 0;
   unsigned long wStart = millis();
+  unsigned long attemptStart = wStart;
+  bool retrying = false;
   while (WiFi.status() != WL_CONNECTED) {
-    if (millis() - wStart > 30000) {
-      char msg[60];
-      snprintf(msg, sizeof(msg), "WiFi failed: \"%s\"", fc_wifi_ssid);
-      showStatus(msg);
-      Serial.printf("[WiFi] Failed after %lums\n", millis() - wStart);
-      while (true) delay(1000);
+    if (millis() - attemptStart > 30000) {
+      Serial.printf("[WiFi] No connection to \"%s\" after %lums, retrying\n",
+                    fc_wifi_ssid, millis() - wStart);
+      retrying = true;
+      WiFi.disconnect();
+      WiFi.begin(fc_wifi_ssid, fc_wifi_pass);
+      attemptStart = millis();
+    }
+    if (retrying && digitalRead(0) == LOW) {
+      runSetupPortal();
+      gfx->fillScreen(RGB565_BLACK);
+      WiFi.mode(WIFI_STA);
+      WiFi.begin(fc_wifi_ssid, fc_wifi_pass);
+      attemptStart = millis();
+      retrying = false;
     }
     delay(500);
     char msg[48];
-    snprintf(msg, sizeof(msg), "Connecting to WiFi%.*s", (dots % 4) + 1, "....");
+    if (retrying)
+      snprintf(msg, sizeof(msg), "No WiFi, retrying%.*s BOOT=setup", (dots % 4) + 1, "....");
+    else
+      snprintf(msg, sizeof(msg), "Connecting to WiFi%.*s", (dots % 4) + 1, "....");
     showStatus(msg);
     dots++;
   }
@@ -1495,7 +1522,10 @@ void loop() {
         showStatus(buf);
       }
     }
-    if (millis() - ota_done_millis >= 5000) ESP.restart();
+    if (millis() - ota_done_millis >= 5000) {
+      saveStats();
+      ESP.restart();
+    }
   }
 
   // Redraw only the firmware row while OTA check/download is in progress
@@ -1526,6 +1556,8 @@ void loop() {
   // Post-fetch: runs on core 1 (display-safe) — must check before starting a new fetch
   if (fc_fetch_done) {
     fc_fetch_done = false;
+    // On failure the previous list stays up; the header shows the error and age.
+    if (fc_fetch_ok) openSkyCommit();
     updateStats(fc_fetch_ok);
     fc_last_attempt = millis();
     if (fc_fetch_ok) {
@@ -1553,11 +1585,11 @@ void loop() {
     }
     fc_detail_idx = -1;
     redraw();
-    if (fc_fetch_ok && fc_client_id[0] != '\0') updateTrails();
+    if (fc_fetch_ok && authActive()) updateTrails();
   }
 
   // Kick off background fetch when due
-  unsigned long fetchInterval = (fc_client_id[0] != '\0') ? OPENSKY_INTERVAL_AUTH : OPENSKY_INTERVAL_ANON;
+  unsigned long fetchInterval = authActive() ? OPENSKY_INTERVAL_AUTH : OPENSKY_INTERVAL_ANON;
   // Don't start while type fetch is running: both tasks pin to core 0, concurrent TLS starves both.
   // Start a deferred OTA check now that the network is free
   if (ota_check_pending && !fc_fetching && !statsTypesFetchBusy()) {

@@ -33,6 +33,7 @@ extern volatile bool stats_type_arrived;
 extern bool          stats_seen_capped;
 
 void setStatsLocation(int idx);
+void clearStats();
 void resetStats();
 void saveStats();
 void loadStats();

@@ -31,3 +31,8 @@ const char *fc_compass(float b);
 bool openSkyFetch(float userLat, float userLon, float radiusKm,
                   const char *clientId = "", const char *clientSecret = "",
                   bool hideGround = false);
+// Publish the last successful fetch into fc_flights. Call from the UI core
+// only, after the fetch task has finished.
+void openSkyCommit();
+// True when credentials are configured but the last token request failed.
+bool openSkyAuthFailed();
