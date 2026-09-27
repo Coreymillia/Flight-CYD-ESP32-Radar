@@ -1,10 +1,10 @@
 // FlightRadarCYD - Live Aircraft Radar for CYD (Cheap Yellow Display)
-// Data: OpenSky Network (free, no key) — refreshes every 4 minutes
+// Data: OpenSky Network — 4 min refresh anonymous, 30 s with OAuth2 credentials
 // RADAR mode: mini radar showing aircraft positions relative to your location
 // LIST  mode: closest aircraft sorted by distance with detail overlay on tap
 // BOOT button: short-press cycles modes, long-press (1s) opens settings overlay
 // Footer: [RADAR] [STATS] [LIST] [*] — tap * or long-press BOOT for settings
-// Setup: first boot opens FlightRadarCYD_Setup AP — enter WiFi + lat/lon + radius
+// Setup: first boot opens FlightRadarCYD_Setup AP — enter WiFi + locations
 
 #include <Arduino.h>
 #include <WiFi.h>
@@ -186,16 +186,27 @@ static void showStatus(const char *msg) {
   Serial.println(msg);
 }
 
-// Choose aircraft colour based on altitude / on_ground / vertical rate.
-// High altitude (>10 000ft AGL): cyan regardless of vertical rate.
-// Low altitude: yellow=level, green=climbing (≥2 m/s), orange=descending (≤-2 m/s).
-static uint16_t acColor(const FlightData &f) {
-  if (f.on_ground) return COL_AC_GND;
+// Classify an aircraft into one FILTER_* category. Single source of truth for
+// both dot colour and the settings filter, so they can never disagree.
+// High altitude (>10 000ft AGL, or altitude unknown): regardless of vertical rate.
+// Low altitude: level, climbing (≥2 m/s) or descending (≤-2 m/s).
+static uint8_t acCategory(const FlightData &f) {
+  if (f.on_ground) return FILTER_GND;
   float threshold_m = 3048.0f + fc_elevation_ft * 0.3048f;  // 10 000 ft AGL
-  if (isnan(f.alt_m) || f.alt_m > threshold_m) return COL_AC_HIGH;
-  if (!isnan(f.vert_ms) && f.vert_ms >=  2.0f) return COL_GREEN;
-  if (!isnan(f.vert_ms) && f.vert_ms <= -2.0f) return COL_ACCENT;
-  return COL_AC_LOW;
+  if (isnan(f.alt_m) || f.alt_m > threshold_m) return FILTER_HI;
+  if (!isnan(f.vert_ms) && f.vert_ms >=  2.0f) return FILTER_CLB;
+  if (!isnan(f.vert_ms) && f.vert_ms <= -2.0f) return FILTER_DSC;
+  return FILTER_LO;
+}
+
+static uint16_t acColor(const FlightData &f) {
+  switch (acCategory(f)) {
+    case FILTER_GND: return COL_AC_GND;
+    case FILTER_HI:  return COL_AC_HIGH;
+    case FILTER_CLB: return COL_GREEN;
+    case FILTER_DSC: return COL_ACCENT;
+    default:         return COL_AC_LOW;
+  }
 }
 
 // Convert m/s → knots, m → feet, m/s → feet-per-minute
@@ -387,17 +398,7 @@ static void drawRadar() {
   if (authActive()) {
     for (int i = 0; i < fc_flight_count; i++) {
       const FlightData &f = fc_flights[i];
-      // Determine category for filter check
-      {
-        float thr_m = 3048.0f + fc_elevation_ft * 0.3048f;
-        uint8_t cat;
-        if (f.on_ground) cat = FILTER_GND;
-        else if (!isnan(f.alt_m) && f.alt_m > thr_m) cat = FILTER_HI;
-        else if (!isnan(f.vert_ms) && f.vert_ms >= 2.0f)  cat = FILTER_CLB;
-        else if (!isnan(f.vert_ms) && f.vert_ms <= -2.0f) cat = FILTER_DSC;
-        else cat = FILTER_LO;
-        if (!(fc_filter_mask & cat)) continue;
-      }
+      if (!(fc_filter_mask & acCategory(f))) continue;
       TrailEntry *e = nullptr;
       for (int j = 0; j < MAX_FLIGHTS; j++)
         if (strcmp(g_trails[j].icao, f.icao) == 0) { e = &g_trails[j]; break; }
@@ -443,18 +444,10 @@ static void drawRadar() {
 
   // Draw aircraft
   {
-    float thr_m = 3048.0f + fc_elevation_ft * 0.3048f;
     for (int i = 0; i < fc_flight_count; i++) {
       const FlightData &f = fc_flights[i];
 
-      // Category filter
-      uint8_t cat;
-      if (f.on_ground) cat = FILTER_GND;
-      else if (!isnan(f.alt_m) && f.alt_m > thr_m) cat = FILTER_HI;
-      else if (!isnan(f.vert_ms) && f.vert_ms >= 2.0f)  cat = FILTER_CLB;
-      else if (!isnan(f.vert_ms) && f.vert_ms <= -2.0f) cat = FILTER_DSC;
-      else cat = FILTER_LO;
-      if (!(fc_filter_mask & cat)) continue;
+      if (!(fc_filter_mask & acCategory(f))) continue;
 
       float track_rad = f.track * (float)M_PI / 180.0f;
       float bng_rad   = f.bearing * (float)M_PI / 180.0f;
@@ -541,7 +534,8 @@ static void drawStats() {
     statRow(CONTENT_Y + 40, "Max:",     stats_peak_count);
     if (stats_seen_capped) {
       gfx->setTextColor(COL_DIM);  gfx->setCursor(4, CONTENT_Y + 54); gfx->print("Unique:");
-      gfx->setTextColor(COL_TITLE); gfx->print(" >2000");
+      snprintf(buf, sizeof(buf), " >%d", STATS_MAX_SEEN);
+      gfx->setTextColor(COL_TITLE); gfx->print(buf);
     } else {
       statRow(CONTENT_Y + 54, "Unique:", stats_unique_count);
     }
@@ -769,18 +763,10 @@ static void drawList() {
   }
 
   // Apply same category filter as radar
-  float thr_m = 3048.0f + fc_elevation_ft * 0.3048f;
   int visRow = 0;
   int totalVisible = 0;
   for (int i = 0; i < fc_flight_count; i++) {
-    const FlightData &f = fc_flights[i];
-    uint8_t cat;
-    if (f.on_ground)                                   cat = FILTER_GND;
-    else if (!isnan(f.alt_m) && f.alt_m > thr_m)     cat = FILTER_HI;
-    else if (!isnan(f.vert_ms) && f.vert_ms >=  2.0f) cat = FILTER_CLB;
-    else if (!isnan(f.vert_ms) && f.vert_ms <= -2.0f) cat = FILTER_DSC;
-    else                                               cat = FILTER_LO;
-    if (!(fc_filter_mask & cat)) continue;
+    if (!(fc_filter_mask & acCategory(fc_flights[i]))) continue;
     totalVisible++;
     if (visRow < LIST_MAX_ROWS) {
       list_data_idx[visRow] = i;
@@ -1564,15 +1550,8 @@ void loop() {
       fc_last_fetch = millis();
       // Category breakdown of what was fetched and what the display filter shows
       int cnt[5] = {};
-      float thr_m = 3048.0f + fc_elevation_ft * 0.3048f;
       for (int i = 0; i < fc_flight_count; i++) {
-        const FlightData &f = fc_flights[i];
-        uint8_t cat;
-        if (f.on_ground)                                   cat = FILTER_GND;
-        else if (!isnan(f.alt_m) && f.alt_m > thr_m)     cat = FILTER_HI;
-        else if (!isnan(f.vert_ms) && f.vert_ms >=  2.0f) cat = FILTER_CLB;
-        else if (!isnan(f.vert_ms) && f.vert_ms <= -2.0f) cat = FILTER_DSC;
-        else                                               cat = FILTER_LO;
+        uint8_t cat = acCategory(fc_flights[i]);
         for (int j = 0; j < 5; j++)
           if (FILTER_BITS[j] == cat) { cnt[j]++; break; }
       }

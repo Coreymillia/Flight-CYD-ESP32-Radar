@@ -239,6 +239,24 @@ static void fcShowPortalScreen() {
   }
 }
 
+// Escape a user-supplied value for use in HTML text or a quoted attribute.
+// Without this an apostrophe (e.g. "Dan's WiFi") closes value='...' early and
+// the truncated value is saved on the next submit.
+static String htmlEsc(const char *s) {
+  String out;
+  for (; *s; s++) {
+    switch (*s) {
+      case '&':  out += "&amp;";  break;
+      case '<':  out += "&lt;";   break;
+      case '>':  out += "&gt;";   break;
+      case '"':  out += "&quot;"; break;
+      case '\'': out += "&#39;";  break;
+      default:   out += *s;
+    }
+  }
+  return out;
+}
+
 // Shared input style for table cells
 static const char *CELL_STYLE =
   "width:100%;box-sizing:border-box;background:#001122;color:#00ccff;"
@@ -273,12 +291,12 @@ static void fcHandleRoot() {
     "<form method='post' action='/save'>"
     "<label>WiFi Network Name (SSID):</label>"
     "<input type='text' name='ssid' value='";
-  html += String(fc_wifi_ssid);
+  html += htmlEsc(fc_wifi_ssid);
   html +=
     "' placeholder='Your 2.4 GHz WiFi name' maxlength='63' required>"
     "<label>WiFi Password:</label>"
     "<input type='password' name='pass' value='";
-  html += String(fc_wifi_pass);
+  html += htmlEsc(fc_wifi_pass);
   html +=
     "' placeholder='Leave blank if open network' maxlength='63'>"
 
@@ -316,13 +334,13 @@ static void fcHandleRoot() {
     int   elev        = (i < fc_loc_count) ? fc_locations[i].elevation_ft : 0;
     const char *locTz = (i < fc_loc_count) ? fc_locations[i].tz_posix : "";
     html += "<tr><td><input name='loc" + String(i) + "_name' maxlength='8' value='";
-    html += String(name);
+    html += htmlEsc(name);
     html += "' style='" + String(CELL_STYLE) + "'></td>";
     html += "<td><input name='loc" + String(i) + "_lat' maxlength='15' value='";
-    html += String(lat);
+    html += htmlEsc(lat);
     html += "' placeholder='38.8894' style='" + String(CELL_STYLE) + "'></td>";
     html += "<td><input name='loc" + String(i) + "_lon' maxlength='15' value='";
-    html += String(lon);
+    html += htmlEsc(lon);
     html += "' placeholder='-77.035' style='" + String(CELL_STYLE) + "'></td>";
     html += "<td><input type='number' name='loc" + String(i) + "_elev' min='-1500' max='20000' value='";
     html += String(elev);
@@ -382,12 +400,12 @@ static void fcHandleRoot() {
     " placeholder='{\"clientId\":\"...\",\"clientSecret\":\"...\"}'></textarea>"
     "<label>Client ID:</label>"
     "<input type='text' id='client_id' name='client_id' value='";
-  html += String(fc_client_id);
+  html += htmlEsc(fc_client_id);
   html +=
     "' placeholder='Leave blank for anonymous access' maxlength='79'>"
     "<label>Client Secret:</label>"
     "<input type='password' id='client_secret' name='client_secret' value='";
-  html += String(fc_client_secret);
+  html += htmlEsc(fc_client_secret);
   html +=
     "' placeholder='Leave blank for anonymous access' maxlength='63'>"
     "<script>"
@@ -504,7 +522,7 @@ static void fcHandleSave() {
     "text-align:center;padding:40px;}h2{color:#00ffff;}p{color:#88aacc;}</style>"
     "</head><body>"
     "<h2>&#9989; Settings Saved!</h2>"
-    "<p>Connecting to <b>" + ssid + "</b>...</p>"
+    "<p>Connecting to <b>" + htmlEsc(ssid.c_str()) + "</b>...</p>"
     "<p>Distance units: <b>" + String(use_miles ? "miles" : "km") + "</b></p>"
     "<p>Refresh: <b>" + (client_id.length() > 0 ? "30 sec (authenticated)" : "4 min (anonymous)") + "</b></p>"
     "<p>You can close this page and disconnect from <b>FlightRadarCYD_Setup</b>.</p>"

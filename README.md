@@ -128,7 +128,7 @@ The **▲** triangle in the header shows fetch status at a glance:
 
 4. Configure the following:
 
-**Locations** — up to 4 named locations, each with latitude, longitude, and elevation. Elevation is used to distinguish low-level flights from cruise altitude. Google Maps (right-click a pin) gives lat/lon; [mapcoordinates.net](https://mapcoordinates.net) gives elevation.
+**Locations** — up to 8 named locations, each with latitude, longitude, and elevation. Elevation is used to distinguish low-level flights from cruise altitude. Google Maps (right-click a pin) gives lat/lon; [mapcoordinates.net](https://mapcoordinates.net) gives elevation.
 
 **Time Zone** — for correct local times in the header clock and daily midnight reset.
 

@@ -4,7 +4,10 @@
 #include <Preferences.h>
 #include <LittleFS.h>
 
-#define MAX_SEEN      4400
+#define MAX_SEEN      STATS_MAX_SEEN
+// An unsynced ESP32 clock counts up from the 1970 epoch, so time() is small
+// but positive — "<= 0" never detects it.
+#define CLOCK_VALID(t) ((t) >= 1700000000)
 #define MAX_HOUR_SEEN 500
 // Persist at most this often — rewriting the seen table on every 30s fetch
 // wears out the small LittleFS partition.
@@ -263,7 +266,7 @@ void loadStats() {
     time_t now_ts = time(nullptr);
     int64_t elapsed = (int64_t)now_ts - (int64_t)stats_save_ts;
 
-    if (now_ts <= 0) {
+    if (!CLOCK_VALID(now_ts)) {
       stats_current_hour = -1;
     } else if (stats_save_ts <= 0 || elapsed >= 86400) {
       memset(stats_hourly_unique, 0, sizeof(stats_hourly_unique));

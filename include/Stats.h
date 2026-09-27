@@ -2,6 +2,8 @@
 #include "OpenSky.h"
 #include <time.h>
 
+#define STATS_MAX_SEEN 4400
+
 struct StatRecord {
   char   cs[10];
   char   icao[8];
